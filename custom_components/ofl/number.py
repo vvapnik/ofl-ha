@@ -11,7 +11,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from .api import OflError
 from .const import BINARY_ACTUATOR_UNIT
 from .coordinator import OflConfigEntry, OflCoordinator, raw_unit
-from .entity import OflEntity, scopes, track_entities
+from .entity import SYSTEM, OflEntity, scopes, track_entities
 from .sensor import UNIT_MAP
 
 # Without a Hardware Calibration curve there is no known maximum for an
@@ -38,6 +38,9 @@ async def async_setup_entry(
             if plant.light_cal is not None:
                 factories[f"{pid}/measured_lux"] = lambda p=pid: MeasuredLuxNumber(c, p)
                 factories[f"{pid}/light_pwm"] = lambda p=pid: LightPwmNumber(c, p)
+        if c.data.level_cal is not None:
+            for point in ("empty", "full"):
+                factories[f"{SYSTEM}/level_{point}_raw"] = lambda k=point: LevelPointNumber(c, k)
         return factories
 
     track_entities(entry, async_add_entities, build)
@@ -266,3 +269,34 @@ class GrowTargetNumber(OflEntity, NumberEntity):
         resp = await self._write(lambda: self.coordinator.client.put_grow_profile(self.scope, profile))
         self.plant.grow_profile = resp if isinstance(resp, dict) and "targets" in resp else profile
         self.coordinator.async_update_listeners()
+
+
+class LevelPointNumber(OflEntity, NumberEntity):
+    """The tank level sensor's empty/full point in raw units (OGR Raw16), for manual edits."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_mode = NumberMode.BOX
+    _attr_native_min_value = 0
+    _attr_native_max_value = 65535
+    _attr_native_step = 1
+
+    def __init__(self, coordinator: OflCoordinator, point: str) -> None:
+        super().__init__(coordinator, SYSTEM, "number", f"level_{point}_raw")
+        self._point = point
+        self._attr_translation_key = f"level_{point}_raw"
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.coordinator.data.level_cal is not None
+
+    @property
+    def native_value(self) -> float | None:
+        cal = self.coordinator.data.level_cal
+        value = getattr(cal, self._point) if cal else None
+        return None if value is None else float(value)
+
+    async def async_set_native_value(self, value: float) -> None:
+        try:
+            await self.coordinator.async_set_level_points(**{self._point: int(value)})
+        except OflError as err:
+            raise HomeAssistantError(f"Head Device rejected the calibration: {err}") from err

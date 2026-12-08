@@ -99,6 +99,12 @@
       },
       "light_cal_reset": {
         "name": "Reset light calibration"
+      },
+      "calibrate_level_empty": {
+        "name": "Calibrate tank level: empty"
+      },
+      "calibrate_level_full": {
+        "name": "Calibrate tank level: full"
       }
     },
     "number": {
@@ -137,6 +143,12 @@
       },
       "target_moisture_max": {
         "name": "Target moisture max"
+      },
+      "level_empty_raw": {
+        "name": "Tank level: empty point"
+      },
+      "level_full_raw": {
+        "name": "Tank level: full point"
       }
     },
     "sensor": {
@@ -174,6 +186,9 @@
       },
       "moisture_raw": {
         "name": "Moisture raw"
+      },
+      "level_raw": {
+        "name": "Tank level (raw)"
       }
     },
     "switch": {

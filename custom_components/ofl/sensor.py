@@ -8,7 +8,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .coordinator import OflConfigEntry, OflCoordinator, raw_unit
-from .entity import GARDEN, OflEntity, scopes, track_entities
+from .entity import GARDEN, SYSTEM, OflEntity, scopes, track_entities
 
 # Capability Catalog sensor keys (docs/20-capability-catalog.md §20.1).
 VITAL_DEVICE_CLASS: dict[str, SensorDeviceClass] = {
@@ -41,6 +41,8 @@ async def async_setup_entry(
         for pid, plant in c.data.plants.items():
             if plant.moisture_cal is not None:
                 factories[f"{pid}/moisture_raw"] = lambda p=pid: MoistureRawSensor(c, p)
+        if c.data.level_cal is not None:
+            factories[f"{SYSTEM}/level_raw"] = lambda: LevelRawSensor(c)
         return factories
 
     track_entities(entry, async_add_entities, build)
@@ -105,3 +107,23 @@ class MoistureRawSensor(OflEntity, SensorEntity):
         cal = self.plant.moisture_cal if self.plant else None
         return cal.raw if cal else None
 
+
+
+class LevelRawSensor(OflEntity, SensorEntity):
+    """The tank level sensor's raw reading — what the tank calibrate buttons capture."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_translation_key = "level_raw"
+
+    def __init__(self, coordinator: OflCoordinator) -> None:
+        super().__init__(coordinator, SYSTEM, "diag", "level_raw")
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.coordinator.data.level_cal is not None
+
+    @property
+    def native_value(self) -> int | None:
+        cal = self.coordinator.data.level_cal
+        return cal.raw if cal else None

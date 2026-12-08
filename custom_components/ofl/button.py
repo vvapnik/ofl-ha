@@ -1,4 +1,10 @@
-"""'Water now' — open a Plant's valve for a few seconds.
+"""'Water now' — open a Plant's valve for a few seconds, running the pump.
+
+If the garden has a System ``pump`` Actuator (OFL: the tank and pump are
+shared System modules), it runs while the valve is open:
+valve opens first, then the pump starts; on close the pump stops first, then
+the valve closes — the pump never pushes against a closed valve. The Head
+Device's own automatic watering (OflWatering) uses the same sequence.
 
 The Actuators API has no duration (docs/17-actuators.md: ``PUT {value}``
 only), so the close is timed here in Home Assistant. If HA dies mid-pulse,
@@ -20,9 +26,11 @@ from homeassistant.helpers.event import async_call_later
 from .api import OflError
 from .const import CONF_WATER_SECONDS, DEFAULT_WATER_SECONDS, DOMAIN
 from .coordinator import OflConfigEntry, OflCoordinator
-from .entity import OflEntity, track_entities
+from .entity import SYSTEM, OflEntity, track_entities
 
 VALVE = "valve"
+PUMP = "pump"
+PUMP_WATER_PERCENT = 100
 
 
 async def async_setup_entry(
@@ -39,6 +47,9 @@ async def async_setup_entry(
             if plant.light_cal is not None:
                 factories[f"{pid}/light_cal_add"] = lambda p=pid: AddLightPointButton(c, p)
                 factories[f"{pid}/light_cal_reset"] = lambda p=pid: ResetLightCalibrationButton(c, p)
+        if c.data.level_cal is not None:
+            for point in ("empty", "full"):
+                factories[f"{SYSTEM}/calibrate_level_{point}"] = lambda k=point: CalibrateLevelButton(c, k)
         return factories
 
     track_entities(entry, async_add_entities, build)
@@ -59,10 +70,22 @@ class WaterNowButton(OflEntity, ButtonEntity):
     def extra_state_attributes(self) -> dict[str, bool]:
         return {"watering": self._cancel_close is not None}
 
+    async def _set_pump(self, value: int) -> None:
+        actuators = self.coordinator.data.system.actuators
+        if PUMP not in actuators:
+            return
+        resp = await self.coordinator.client.put_actuator(SYSTEM, PUMP, value)
+        actuators[PUMP] = {**actuators.get(PUMP, {}), **(resp if isinstance(resp, dict) else {"value": value})}
+
     async def async_press(self) -> None:
         seconds = self.coordinator.config_entry.options.get(CONF_WATER_SECONDS, DEFAULT_WATER_SECONDS)
         await self._write(lambda: self.coordinator.client.put_actuator(self.scope_path, VALVE, 1))
         self.plant.actuators[VALVE] = {**self.plant.actuators[VALVE], "value": 1}
+        try:
+            await self._write(lambda: self._set_pump(PUMP_WATER_PERCENT))
+        except HomeAssistantError:
+            await self._close()  # don't leave the valve open on its own
+            raise
         if self._cancel_close:
             self._cancel_close()
         self._cancel_close = async_call_later(self.hass, seconds, self._close)
@@ -72,6 +95,7 @@ class WaterNowButton(OflEntity, ButtonEntity):
         self._cancel_close = None
         try:
             async with self.coordinator.client.batch():
+                await self._set_pump(0)
                 resp = await self.coordinator.client.put_actuator(self.scope_path, VALVE, 0)
             if self.plant and isinstance(resp, dict) and VALVE in self.plant.actuators:
                 self.plant.actuators[VALVE] = {**self.plant.actuators[VALVE], **resp}
@@ -175,3 +199,30 @@ class ResetLightCalibrationButton(OflEntity, ButtonEntity):
             await self.coordinator.async_set_light_curve(self.scope, [])
         except OflError as err:
             raise HomeAssistantError(f"Head Device rejected the change: {err}") from err
+
+
+class CalibrateLevelButton(OflEntity, ButtonEntity):
+    """Store the tank level sensor's current raw reading as its empty or full
+    point — the Head Device maps raw to % between them, like pot moisture."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator: OflCoordinator, point: str) -> None:
+        super().__init__(coordinator, SYSTEM, "button", f"calibrate_level_{point}")
+        self._point = point
+        self._attr_translation_key = f"calibrate_level_{point}"
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.coordinator.data.level_cal is not None
+
+    async def async_press(self) -> None:
+        # Fresh reading, not the one from the last poll (up to 30 s old).
+        await self.coordinator.async_refresh()
+        cal = self.coordinator.data.level_cal
+        if cal is None or cal.raw is None:
+            raise HomeAssistantError("No raw tank level reading right now")
+        try:
+            await self.coordinator.async_set_level_points(**{self._point: cal.raw})
+        except OflError as err:
+            raise HomeAssistantError(f"Head Device rejected the calibration: {err}") from err

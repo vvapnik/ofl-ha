@@ -36,6 +36,9 @@ class FakeFirmware:
     valve: int = 0
     dimmer: int = 25
     moisture: int = 8981
+    tank: bool = False  # serve a System tank module with a raw level sensor + Settings
+    level_raw: int = 7486
+    level_settings: dict = field(default_factory=lambda: {"level_empty_raw": 9000, "level_full_raw": 6000})
     requests: list[tuple[str, str, str | None]] = field(default_factory=list)  # method, path, Authorization
 
     def count(self, path: str) -> int:
@@ -79,7 +82,39 @@ class FakeFirmware:
         )
         get("/garden/system/vitals", lambda _r: ok({"vitals": []}))
         get("/garden/system/actuators", lambda _r: ok({"actuators": []}))
-        get("/garden/system/modules", lambda _r: ok({"modules": []}))
+        if self.tank:
+            get(
+                "/garden/system/modules",
+                lambda _r: ok(
+                    {
+                        "modules": [
+                            {
+                                "id": "0x0B",
+                                "class": "water_supply",
+                                "is_anchor": False,
+                                "blueprint_id": "0x00000000",
+                                "endpoints": [
+                                    {"index": 0, "type": "water_level", "mode": "read", "format": "raw16",
+                                     "value": self.level_raw},
+                                ],
+                            }
+                        ]
+                    }
+                ),
+            )
+            get(
+                "/garden/system/settings",
+                lambda _r: ok({"settings": [{"module_id": "0x0B", "settings": self.level_settings}]}),
+            )
+            get(f"/garden/plants/{PLANT}/settings", lambda _r: ok({"settings": []}))
+
+            async def put_tank_settings(request: web.Request) -> web.Response:
+                self.level_settings = (await request.json())["settings"]
+                return ok({"module_id": "0x0B", "settings": self.level_settings})
+
+            app.router.add_put("/garden/system/settings/0x0B", put_tank_settings)
+        else:
+            get("/garden/system/modules", lambda _r: ok({"modules": []}))
         get(
             f"/garden/plants/{PLANT}/vitals",
             lambda _r: ok({"vitals": [{"type": "moisture", "value": self.moisture, "unit": "percent"}]}),
@@ -146,6 +181,17 @@ def _free_port() -> int:
 @pytest.fixture
 async def fake_firmware(socket_enabled) -> AsyncIterator[FakeFirmware]:
     device = FakeFirmware(port=_free_port())
+    runner = web.AppRunner(device.app())
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", device.port)
+    await site.start()
+    yield device
+    await runner.cleanup()
+
+
+@pytest.fixture
+async def fake_tank_firmware(socket_enabled) -> AsyncIterator[FakeFirmware]:
+    device = FakeFirmware(port=_free_port(), tank=True)
     runner = web.AppRunner(device.app())
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", device.port)
@@ -266,3 +312,30 @@ async def test_manual_bench_mode_unreachable(hass: HomeAssistant, socket_enabled
     )
     assert result["type"] is FlowResultType.FORM and result["step_id"] == "user"
     assert result["errors"] == {"base": "cannot_connect"}
+
+
+async def test_tank_level_calibration(hass: HomeAssistant, fake_tank_firmware: FakeFirmware) -> None:
+    entry = await _add_via_zeroconf(hass, fake_tank_firmware)
+    reg = er.async_get(hass)
+
+    def eid(platform: str, unique_id: str) -> str | None:
+        return reg.async_get_entity_id(platform, DOMAIN, f"{GARDEN_ID}_{unique_id}")
+
+    raw = eid("sensor", "system_diag_level_raw")
+    empty_btn = eid("button", "system_button_calibrate_level_empty")
+    full_num = eid("number", "system_number_level_full_raw")
+    assert raw and empty_btn and full_num, [e.entity_id for e in reg.entities.values()]
+    assert hass.states.get(raw).state == "7486"
+    assert hass.states.get(full_num).state == "6000.0"
+
+    # "Tank empty" stores the current raw reading as the empty point, keeping the other one.
+    fake_tank_firmware.level_raw = 8800
+    await hass.services.async_call("button", "press", {"entity_id": empty_btn}, blocking=True)
+    assert fake_tank_firmware.level_settings == {"level_empty_raw": 8800, "level_full_raw": 6000}
+
+    # Manual edit of a point.
+    await hass.services.async_call("number", "set_value", {"entity_id": full_num, "value": 5900}, blocking=True)
+    assert fake_tank_firmware.level_settings == {"level_empty_raw": 8800, "level_full_raw": 5900}
+
+    await hass.config_entries.async_remove(entry.entry_id)
+    await hass.async_block_till_done()

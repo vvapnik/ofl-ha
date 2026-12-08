@@ -103,10 +103,15 @@ reports raw values, so the unit comes from the module's endpoint `format`
 unit it claims — moisture shows as e.g. `8981`, not `8981 %`.
 
 Entities per Garden device: problem, clock source, vacation mode, quiet hours
-start/end, System vitals/actuators. Per Plant device: problem, each Vital as a
-sensor, binary Actuators as switches, others (light, pump) as numbers in
-physical units, Grow Profile `*_enabled` flags as config switches, **Water now**
-button (duration in the integration's options).
+start/end, System vitals/actuators (the tank level and the pump live here). If
+the System has a raw tank level sensor: its raw reading, **Calibrate tank
+level: empty / full** buttons (store the current raw reading as that point) and
+the two points as numbers for manual edits — the Head Device maps raw to %
+between them, like pot moisture. Per Plant device: problem, each Vital as a
+sensor, binary Actuators as switches, others (light) as numbers in physical
+units, Grow Profile `*_enabled` flags as config switches, moisture dry/wet
+calibration, **Water now** button (duration in the integration's options; it
+also runs the System pump while the valve is open).
 
 Add the card to a dashboard: **Add card → Open Farm Link garden**, or
 

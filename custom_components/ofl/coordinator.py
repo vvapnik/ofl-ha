@@ -54,6 +54,7 @@ class ScopeData:
 # Settings fields holding a pot's moisture dry/wet points (docs/07 §7.3): the
 # Head Device maps the module's raw reading to % between them (docs/06 §6.1).
 DRY_RAW = "moisture_dry_raw"
+SYSTEM_SCOPE = "system"  # API path segment for System sub-resources
 WET_RAW = "moisture_wet_raw"
 
 
@@ -70,6 +71,28 @@ class MoistureCalibration:
     @property
     def wet(self) -> int | None:
         return self.settings.get(WET_RAW)
+
+
+# Settings fields holding the tank level sensor's empty/full points: the
+# tank module reports raw frequency like a pot's moisture, and the Head
+# Device maps it to % between these two points.
+EMPTY_RAW = "level_empty_raw"
+FULL_RAW = "level_full_raw"
+
+
+@dataclass
+class LevelCalibration:
+    module_id: str
+    settings: dict[str, Any]  # the module's whole Settings entry (PUT replaces it)
+    raw: int | None  # current raw level reading, what a "capture" stores
+
+    @property
+    def empty(self) -> int | None:
+        return self.settings.get(EMPTY_RAW)
+
+    @property
+    def full(self) -> int | None:
+        return self.settings.get(FULL_RAW)
 
 
 LUX_CURVE = "dimmer_lux_curve"
@@ -107,6 +130,7 @@ class GardenData:
     time: dict[str, Any]
     system: ScopeData
     plants: dict[str, PlantData]  # API list order — not physical order (§21.4)
+    level_cal: LevelCalibration | None = None  # None: no raw tank level sensor in System
 
 
 # Raw endpoint format → (unit in the Capability Catalog's names or None for a
@@ -232,7 +256,39 @@ class OflCoordinator(DataUpdateCoordinator[GardenData]):
             plant.moisture_cal, plant.light_cal = await self._module_calibrations(f"plants/{pid}")
             plants[pid] = plant
 
-        return GardenData(garden=garden, preferences=preferences, time=time, system=system, plants=plants)
+        level_cal = await self._level_calibration()
+        return GardenData(
+            garden=garden, preferences=preferences, time=time, system=system, plants=plants, level_cal=level_cal
+        )
+
+    async def _level_calibration(self) -> LevelCalibration | None:
+        """The System tank level sensor's empty/full points and current raw reading."""
+        entries = await self._optional("settings", lambda: self.client.get_settings(SYSTEM_SCOPE))
+        if entries is None:
+            return None
+        by_module = {e["module_id"]: dict(e.get("settings") or {}) for e in entries}
+        for module in await self.client.get_modules(SYSTEM_SCOPE):
+            mid = module.get("id")
+            for ep in module.get("endpoints", []):
+                if ep.get("type") == "water_level" and EMPTY_RAW in by_module.get(mid, {}):
+                    return LevelCalibration(mid, by_module[mid], ep.get("value"))
+        return None
+
+    async def async_set_level_points(self, empty: int | None = None, full: int | None = None) -> None:
+        """Write one or both tank level points, keeping the rest of the module's Settings."""
+        cal = self.data.level_cal
+        if cal is None:
+            raise OflError("no raw tank level sensor in System")
+        settings = dict(cal.settings)
+        if empty is not None:
+            settings[EMPTY_RAW] = int(empty)
+        if full is not None:
+            settings[FULL_RAW] = int(full)
+        async with self.client.batch():
+            resp = await self.client.put_settings(SYSTEM_SCOPE, cal.module_id, settings)
+        cal.settings = dict(resp.get("settings") or settings)
+        self.async_update_listeners()
+        await self.async_request_refresh()  # Vitals change with the points
 
     async def _fill_scope(self, data: ScopeData, scope: str) -> None:
         data.vitals = {v["type"]: v for v in await self.client.get_vitals(scope)}
