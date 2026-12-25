@@ -9,6 +9,7 @@ that it isn't empty.
 
 from __future__ import annotations
 
+from datetime import timedelta
 import logging
 
 from homeassistant.components.image import ImageEntity
@@ -18,6 +19,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from .api import OflError
 from .coordinator import OflConfigEntry, OflCoordinator
 from .entity import OflEntity, track_entities
+from .framing import DEFAULT_FRAMING, FRAMINGS, crop
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -42,9 +44,16 @@ class PhotoImage(OflEntity, ImageEntity):
         ImageEntity.__init__(self, hass)
         self._update_timestamp()
 
+    @property
+    def _framing(self) -> str:
+        return self.coordinator.framings.get(self.scope, DEFAULT_FRAMING)
+
     def _update_timestamp(self) -> None:
+        # A frontend only loads the image again when this changes, so each
+        # framing of the same photo gets a time of its own, microseconds apart.
         photo = self.coordinator.photos.get(self.scope)
-        self._attr_image_last_updated = photo.taken if photo else None
+        offset = timedelta(microseconds=list(FRAMINGS).index(self._framing))
+        self._attr_image_last_updated = photo.taken + offset if photo else None
 
     @callback
     def _handle_coordinator_update(self) -> None:
@@ -65,4 +74,4 @@ class PhotoImage(OflEntity, ImageEntity):
 
     async def async_image(self) -> bytes | None:
         photo = self.coordinator.photos.get(self.scope)
-        return photo.jpeg if photo else None
+        return await self.hass.async_add_executor_job(crop, photo.jpeg, self._framing) if photo else None

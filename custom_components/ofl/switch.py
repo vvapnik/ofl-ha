@@ -9,9 +9,9 @@ from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import BINARY_ACTUATOR_UNIT
+from .const import AUTOMATION_NEEDS, BINARY_ACTUATOR_UNIT
 from .coordinator import OflConfigEntry, OflCoordinator
-from .entity import GARDEN, OflEntity, scopes, track_entities
+from .entity import GARDEN, OflEntity, forget_entity, scopes, track_entities
 
 
 async def async_setup_entry(
@@ -26,11 +26,17 @@ async def async_setup_entry(
                 if act.get("unit") == BINARY_ACTUATOR_UNIT:
                     factories[f"{scope}/act/{cap}"] = lambda s=scope, k=cap: ActuatorSwitch(c, s, k)
         for pid, plant in c.data.plants.items():
-            for flag, value in plant.grow_profile.items():
-                if flag.endswith("_enabled") and isinstance(value, bool):
-                    factories[f"{pid}/flag/{flag}"] = lambda p=pid, f=flag: GrowFlagSwitch(c, p, f)
+            for flag in plant.automations:
+                factories[f"{pid}/flag/{flag}"] = lambda p=pid, f=flag: GrowFlagSwitch(c, p, f)
         return factories
 
+    c = entry.runtime_data
+    for pid, plant in c.data.plants.items():
+        if plant.capabilities:  # else the hardware may just not have been enumerated yet
+            for flag, needs in AUTOMATION_NEEDS.items():
+                # Something it needs is there: maybe the rest just failed to read.
+                if not needs & plant.capabilities:
+                    forget_entity(hass, c, "switch", pid, "grow_flag", flag)
     track_entities(entry, async_add_entities, build)
 
 

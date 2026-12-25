@@ -117,8 +117,15 @@ If the device is also the Plant's camera
 ([docs/23](../../../specs/open-farm-link/docs/23-camera.md), e.g. the Light
 Module PRO): a **Photo** image entity and a **Take photo** button. HA takes one
 picture at startup and then only when the button is pressed, by hand or from an
-automation; the last picture is kept in memory. A camera with its own address
+automation; the last picture is kept in memory. **Camera framing** crops what is
+shown to the pot in view: *PRO pot* (default; whole frame until its bounds are
+measured) or *Standard pot*. It works on the last photo too, the original stays
+uncropped. A camera with its own address
 next to a Head Device is not discovered yet.
+
+Entities exist only for what the hardware can do: a Plant without a valve gets
+no automatic watering and no moisture targets, even though its Grow Profile
+carries the flag.
 
 Add the card to a dashboard: **Add card → Open Farm Link garden**, or
 

@@ -33,7 +33,7 @@ from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import OflApiError, OflAuthError, OflClient, OflError, OflPinMismatch
-from .const import CONF_SYNC_TIME, DEFAULT_SCAN_INTERVAL, DEFAULT_SYNC_TIME, DOMAIN
+from .const import AUTOMATION_NEEDS, CONF_SYNC_TIME, DEFAULT_SCAN_INTERVAL, DEFAULT_SYNC_TIME, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -114,7 +114,7 @@ class LightCalibration:
 
 @dataclass
 class Photo:
-    jpeg: bytes
+    jpeg: bytes  # the whole frame; framing.py crops what is shown
     taken: datetime
 
 
@@ -128,6 +128,23 @@ class PlantData(ScopeData):
     moisture_cal: MoistureCalibration | None = None  # None: no raw-moisture module
     light_cal: LightCalibration | None = None  # None: no dimmer module
     camera: dict[str, Any] | None = None  # GET /camera, if this device watches this Plant
+
+    @property
+    def capabilities(self) -> set[str]:
+        """Catalog keys this Plant has right now: its Actuators and Vitals."""
+        return set(self.actuators) | set(self.vitals)
+
+    @property
+    def automations(self) -> list[str]:
+        """Grow Profile flags this Plant's hardware can act on. A flag this
+        integration doesn't know (vendor category) is kept."""
+        return [
+            flag
+            for flag, value in self.grow_profile.items()
+            if flag.endswith("_enabled")
+            and isinstance(value, bool)
+            and (flag not in AUTOMATION_NEEDS or (AUTOMATION_NEEDS[flag] and AUTOMATION_NEEDS[flag] <= self.capabilities))
+        ]
 
 
 @dataclass
@@ -199,6 +216,7 @@ class OflCoordinator(DataUpdateCoordinator[GardenData]):
         self.client = client
         self.garden_device_id: str | None = None  # set in async_setup_entry
         self.photos: dict[str, Photo] = {}  # plant_id → last picture, in memory only
+        self.framings: dict[str, str] = {}  # plant_id → framing.FRAMINGS key, kept by select.py
         # Hardware Calibration is library data that only changes with the
         # hardware itself, so it's fetched once per scope, not every poll.
         self._calibration_max: dict[str, dict[str, float] | None] = {}  # None: no calibration

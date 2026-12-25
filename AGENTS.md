@@ -213,6 +213,16 @@ Design decisions worth keeping:
   `coordinator.photos` (memory only), outside `GardenData`, which every poll
   rebuilds. Only a camera on the Garden's own address is supported (`GET
   /camera`, matched by `plant_id`); `_ofl-camera._tcp` discovery is not.
+- **No capability, no entity** (user decision 2026-12-25). A Grow Profile always
+  carries every `*_enabled` flag (docs/08 §8.3), so `PlantData.automations` and
+  `number._targets` filter them by the Plant's Actuators and Vitals
+  (`AUTOMATION_NEEDS`, `TARGET_NEEDS`); not by `/capabilities`, which not every
+  firmware serves. Entities created by earlier versions are removed from the
+  registry at setup, but only if the Plant reports any capability at all: right
+  after a Head Device boots the list can still be empty.
+- **Camera framing is cropped in HA** (`framing.py`, Pillow in an executor): the
+  device keeps sending whole frames, so a setting change applies to the photo
+  already taken and needs no firmware update.
 - Time: if the device reports `source: "none"`, the coordinator PUTs HA's
   clock (§16.6 MAY; option `sync_time`, default on).
 - Entities are added dynamically (`entity.track_entities`) since Plants and

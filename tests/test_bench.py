@@ -11,10 +11,12 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from io import BytesIO
 from ipaddress import ip_address
 import socket
 
 from aiohttp import web
+from PIL import Image
 import pytest
 
 from homeassistant.config_entries import SOURCE_USER, SOURCE_ZEROCONF, ConfigEntryState
@@ -31,6 +33,12 @@ GARDEN_ID = "garden-f07bb0f7a608"
 PLANT = "plant-9dd48a0f"
 
 
+def _jpeg(number: int) -> bytes:
+    out = BytesIO()
+    Image.new("RGB", (1600, 1200), (number * 40, 90, 60)).save(out, "JPEG")
+    return out.getvalue()
+
+
 @dataclass
 class FakeFirmware:
     port: int = 0
@@ -38,6 +46,7 @@ class FakeFirmware:
     dimmer: int = 25
     moisture: int = 8981
     tank: bool = False  # serve a System tank module with a raw level sensor + Settings
+    light_only: bool = False  # Light Module PRO: a dimmer and a Grow Profile, no pot
     camera: bool = False  # the device is also the Plant's camera (docs/23)
     snapshots: int = 0
     level_raw: int = 7486
@@ -120,7 +129,9 @@ class FakeFirmware:
             get("/garden/system/modules", lambda _r: ok({"modules": []}))
         get(
             f"/garden/plants/{PLANT}/vitals",
-            lambda _r: ok({"vitals": [{"type": "moisture", "value": self.moisture, "unit": "percent"}]}),
+            lambda _r: ok(
+                {"vitals": [] if self.light_only else [{"type": "moisture", "value": self.moisture, "unit": "percent"}]}
+            ),
         )
         get(
             f"/garden/plants/{PLANT}/actuators",
@@ -129,7 +140,7 @@ class FakeFirmware:
                     "actuators": [
                         {"capability": "valve", "value": self.valve, "unit": "binary"},
                         {"capability": "dimmer", "value": self.dimmer, "unit": "lux"},
-                    ]
+                    ][1 if self.light_only else 0 :]
                 }
             ),
         )
@@ -171,6 +182,12 @@ class FakeFirmware:
             return ok({"capability": cap, "value": value})
 
         app.router.add_put(f"/garden/plants/{PLANT}/actuators/{{cap}}", put_actuator)
+        if self.light_only:
+            flags = {"watering_enabled": True, "lighting_enabled": True, "climate_enabled": True}
+            get(
+                f"/garden/plants/{PLANT}/grow-profile",
+                lambda _r: ok({"species": "", **flags, "targets": {}, "required_capabilities": []}),
+            )
         if self.camera:
             get("/camera", lambda _r: ok({"status": "ok", "plant_id": PLANT, "width": 1600, "height": 1200}))
 
@@ -178,7 +195,7 @@ class FakeFirmware:
                 self.snapshots += 1
                 if self.snapshots == 3:
                     return web.json_response({"error": "camera_unavailable"}, status=503)
-                return web.Response(body=b"\xff\xd8 %d \xff\xd9" % self.snapshots, content_type="image/jpeg")
+                return web.Response(body=_jpeg(self.snapshots), content_type="image/jpeg")
 
             get("/camera/snapshot", snapshot)
         app.router.add_route("*", "/{tail:.*}", not_found)
@@ -204,7 +221,7 @@ async def fake_firmware(socket_enabled) -> AsyncIterator[FakeFirmware]:
 
 @pytest.fixture
 async def fake_camera_firmware(socket_enabled) -> AsyncIterator[FakeFirmware]:
-    device = FakeFirmware(port=_free_port(), camera=True)
+    device = FakeFirmware(port=_free_port(), camera=True, light_only=True)
     runner = web.AppRunner(device.app())
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", device.port)
@@ -375,22 +392,71 @@ async def test_camera_photo(hass: HomeAssistant, fake_camera_firmware: FakeFirmw
 
     first = hass.states.get(image).state
     assert first not in ("unknown", "unavailable")
-    assert await hass.data["image"].get_entity(image).async_image() == b"\xff\xd8 1 \xff\xd9"
+    assert await hass.data["image"].get_entity(image).async_image() == _jpeg(1)
 
     # Polling takes no pictures; the button does.
     await entry.runtime_data.async_refresh()
     assert fake_camera_firmware.snapshots == 1
     await hass.services.async_call("button", "press", {"entity_id": button}, blocking=True)
     assert hass.states.get(image).state != first
-    assert await hass.data["image"].get_entity(image).async_image() == b"\xff\xd8 2 \xff\xd9"
+    assert await hass.data["image"].get_entity(image).async_image() == _jpeg(2)
 
     # A failed picture is reported and keeps the previous one.
     with pytest.raises(HomeAssistantError):
         await hass.services.async_call("button", "press", {"entity_id": button}, blocking=True)
-    assert await hass.data["image"].get_entity(image).async_image() == b"\xff\xd8 2 \xff\xd9"
+    assert await hass.data["image"].get_entity(image).async_image() == _jpeg(2)
 
 
 async def test_no_camera_no_photo_entities(hass: HomeAssistant, fake_firmware: FakeFirmware) -> None:
     await _add_via_zeroconf(hass, fake_firmware)
     ids = [e.unique_id for e in er.async_get(hass).entities.values()]
     assert not [i for i in ids if i.endswith(("_image_photo", "_take_photo"))]
+
+
+async def test_camera_framing(hass: HomeAssistant, fake_camera_firmware: FakeFirmware) -> None:
+    entry = await _add_via_zeroconf(hass, fake_camera_firmware)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    reg = er.async_get(hass)
+    image = reg.async_get_entity_id("image", DOMAIN, f"{GARDEN_ID}_{PLANT}_image_photo")
+    select = reg.async_get_entity_id("select", DOMAIN, f"{GARDEN_ID}_{PLANT}_select_camera_framing")
+
+    async def size() -> tuple[int, int]:
+        jpeg = await hass.data["image"].get_entity(image).async_image()
+        return Image.open(BytesIO(jpeg)).size
+
+    assert hass.states.get(select).state == "pro"
+    assert await size() == (1600, 1200)
+    before = hass.states.get(image).state
+
+    # Applies to the photo already taken, and makes the frontend load it again.
+    await hass.services.async_call("select", "select_option", {"entity_id": select, "option": "standard"}, blocking=True)
+    assert await size() == (1120, 840)
+    assert hass.states.get(image).state != before
+    assert fake_camera_firmware.snapshots == 1
+
+    # Survives a reload.
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert hass.states.get(select).state == "standard"
+    assert await size() == (1120, 840)
+
+
+async def test_only_what_the_hardware_can_do(hass: HomeAssistant, fake_camera_firmware: FakeFirmware) -> None:
+    """A lone light offers automatic light, and nothing about water or climate."""
+    entry = await _add_via_zeroconf(hass, fake_camera_firmware)
+    reg = er.async_get(hass)
+
+    def keys(kind: str) -> set[str]:
+        prefix = f"{GARDEN_ID}_{PLANT}_{kind}_"
+        return {e.unique_id.removeprefix(prefix) for e in reg.entities.values() if e.unique_id.startswith(prefix)}
+
+    assert keys("grow_flag") == {"lighting_enabled"}
+    assert {k for k in keys("number") if k.startswith("target_")} == {"target_light_lux", "target_light_hours_per_day"}
+
+    # Left over from an earlier version of the integration: removed, not shown as unavailable.
+    reg.async_get_or_create("switch", DOMAIN, f"{GARDEN_ID}_{PLANT}_grow_flag_watering_enabled", config_entry=entry)
+    reg.async_get_or_create("number", DOMAIN, f"{GARDEN_ID}_{PLANT}_number_target_moisture_min", config_entry=entry)
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert keys("grow_flag") == {"lighting_enabled"}
+    assert {k for k in keys("number") if k.startswith("target_")} == {"target_light_lux", "target_light_hours_per_day"}

@@ -19,9 +19,9 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
-from homeassistant.core import callback
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
@@ -116,6 +116,17 @@ class OflEntity(CoordinatorEntity[OflCoordinator]):
                 return await call()
         except OflError as err:
             raise HomeAssistantError(f"Head Device rejected the change: {err}") from err
+
+
+def forget_entity(hass: HomeAssistant, coordinator: OflCoordinator, domain: str, scope: str, kind: str, key: str) -> None:
+    """Remove an entity an earlier version created for something the hardware can't do.
+
+    Without this it would stay in Home Assistant as "unavailable" for good.
+    """
+    registry = er.async_get(hass)
+    unique_id = unique_id_for(coordinator.config_entry.unique_id or "", scope, kind, key)
+    if entity_id := registry.async_get_entity_id(domain, DOMAIN, unique_id):
+        registry.async_remove(entity_id)
 
 
 def scopes(data: GardenData) -> Iterable[tuple[str, ScopeData]]:

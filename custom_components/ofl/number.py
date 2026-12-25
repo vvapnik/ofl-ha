@@ -10,8 +10,8 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .api import OflError
 from .const import BINARY_ACTUATOR_UNIT
-from .coordinator import OflConfigEntry, OflCoordinator, raw_unit
-from .entity import SYSTEM, OflEntity, scopes, track_entities
+from .coordinator import OflConfigEntry, OflCoordinator, PlantData, raw_unit
+from .entity import SYSTEM, OflEntity, forget_entity, scopes, track_entities
 from .sensor import UNIT_MAP
 
 # Without a Hardware Calibration curve there is no known maximum for an
@@ -33,7 +33,7 @@ async def async_setup_entry(
                 for point in ("dry", "wet"):
                     factories[f"{pid}/moisture_{point}_raw"] = lambda p=pid, k=point: MoisturePointNumber(c, p, k)
             if plant.grow_profile:  # firmware with Grow Profile
-                for target in GROW_TARGETS:
+                for target in _targets(plant):
                     factories[f"{pid}/target_{target}"] = lambda p=pid, t=target: GrowTargetNumber(c, p, t)
             if plant.light_cal is not None:
                 factories[f"{pid}/measured_lux"] = lambda p=pid: MeasuredLuxNumber(c, p)
@@ -43,7 +43,19 @@ async def async_setup_entry(
                 factories[f"{SYSTEM}/level_{point}_raw"] = lambda k=point: LevelPointNumber(c, k)
         return factories
 
+    c = entry.runtime_data
+    for pid, plant in c.data.plants.items():
+        if plant.capabilities:  # else the hardware may just not have been enumerated yet
+            for target in GROW_TARGETS.keys() - set(_targets(plant)):
+                if target.startswith("moisture") and "valve" in plant.capabilities:
+                    continue  # a pot whose sensor just failed to read
+                forget_entity(hass, c, "number", pid, "number", f"target_{target}")
     track_entities(entry, async_add_entities, build)
+
+
+def _targets(plant: PlantData) -> list[str]:
+    """Grow targets this Plant's hardware can measure or reach."""
+    return [t for t in GROW_TARGETS if TARGET_NEEDS[t.partition("_")[0]] & plant.capabilities]
 
 
 class ActuatorNumber(OflEntity, NumberEntity):
@@ -206,6 +218,8 @@ class LightPwmNumber(OflEntity, NumberEntity):
 
 # Grow Profile targets (docs/08 §8.2) edited directly: key -> (path in
 # targets, unit, min, max, step). moisture_percent is a {min, max} range.
+# Any one of these capabilities makes a target meaningful, by its first word.
+TARGET_NEEDS = {"light": {"dimmer"}, "moisture": {"moisture"}}
 GROW_TARGETS: dict[str, tuple[tuple[str, ...], str | None, float, float, float]] = {
     "light_lux": (("light_lux",), LIGHT_LUX, 0, 100000, 10),
     "light_hours_per_day": (("light_hours_per_day",), "h", 0, 24, 0.5),

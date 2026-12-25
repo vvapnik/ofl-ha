@@ -235,6 +235,15 @@
       "photo": {
         "name": "Photo"
       }
+    },
+    "select": {
+      "camera_framing": {
+        "name": "Camera framing",
+        "state": {
+          "pro": "PRO pot",
+          "standard": "Standard pot"
+        }
+      }
     }
   },
   "services": {

@@ -235,6 +235,15 @@
       "photo": {
         "name": "Фото"
       }
+    },
+    "select": {
+      "camera_framing": {
+        "name": "Кадрирование",
+        "state": {
+          "pro": "Горшок PRO",
+          "standard": "Обычный горшок"
+        }
+      }
     }
   },
   "services": {

@@ -31,6 +31,16 @@ CLIENT_NAME: Final = "Home Assistant"
 
 ZEROCONF_TYPE: Final = "_ofl._tcp.local."
 
+# What a Plant must have for an automation to work: all of these Capability
+# Catalog keys, as the generic Scenarios require them (docs/11 §11.2). The Grow Profile always carries every `*_enabled`
+# flag (docs/08 §8.3), whether or not the hardware can do it. The catalog has
+# no climate actuator yet, so that one (empty) is never offered.
+AUTOMATION_NEEDS: Final[dict[str, frozenset[str]]] = {
+    "watering_enabled": frozenset({"valve", "moisture"}),
+    "lighting_enabled": frozenset({"dimmer"}),
+    "climate_enabled": frozenset(),
+}
+
 # Capability Catalog (open-farm-link/docs/20-capability-catalog.md §20.2):
 # actuators whose unit is "binary" become switches; the rest become numbers.
 BINARY_ACTUATOR_UNIT: Final = "binary"
