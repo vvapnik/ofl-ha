@@ -5,7 +5,7 @@ polls. All requests of one refresh run sequentially over the client's single
 kept-alive connection (§16.3) — no gather(), which would only queue on the
 one-slot connector anyway.
 
-Optional parts of the API (Preferences, Grow Profile, Hardware Calibration)
+Optional parts of the API (Preferences, Grow Profile, Hardware Calibration, Camera)
 may be missing on simpler firmware: a 404 there means "not supported", the
 matching entities are simply not created. In bench mode (no docs/22
 security — such firmware is the only kind we know) that is remembered for a
@@ -113,6 +113,12 @@ class LightCalibration:
 
 
 @dataclass
+class Photo:
+    jpeg: bytes
+    taken: datetime
+
+
+@dataclass
 class PlantData(ScopeData):
     plant_id: str = ""
     name: str = ""
@@ -121,6 +127,7 @@ class PlantData(ScopeData):
     grow_profile: dict[str, Any] = field(default_factory=dict)
     moisture_cal: MoistureCalibration | None = None  # None: no raw-moisture module
     light_cal: LightCalibration | None = None  # None: no dimmer module
+    camera: dict[str, Any] | None = None  # GET /camera, if this device watches this Plant
 
 
 @dataclass
@@ -191,6 +198,7 @@ class OflCoordinator(DataUpdateCoordinator[GardenData]):
         )
         self.client = client
         self.garden_device_id: str | None = None  # set in async_setup_entry
+        self.photos: dict[str, Photo] = {}  # plant_id → last picture, in memory only
         # Hardware Calibration is library data that only changes with the
         # hardware itself, so it's fetched once per scope, not every poll.
         self._calibration_max: dict[str, dict[str, float] | None] = {}  # None: no calibration
@@ -242,6 +250,10 @@ class OflCoordinator(DataUpdateCoordinator[GardenData]):
         system = ScopeData()
         await self._fill_scope(system, "system")
 
+        # Only a camera that is this very device; one next to a Head Device has
+        # its own address and discovery (docs/23 §23.2), which is not done yet.
+        camera = await self._optional("camera", c.get_camera)
+
         plants: dict[str, PlantData] = {}
         for summary in await c.get_plants():
             pid = summary["plant_id"]
@@ -254,6 +266,8 @@ class OflCoordinator(DataUpdateCoordinator[GardenData]):
             await self._fill_scope(plant, f"plants/{pid}")
             plant.grow_profile = await self._optional("grow_profile", lambda p=pid: c.get_grow_profile(p)) or {}
             plant.moisture_cal, plant.light_cal = await self._module_calibrations(f"plants/{pid}")
+            if camera and camera.get("plant_id") == pid:
+                plant.camera = camera
             plants[pid] = plant
 
         level_cal = await self._level_calibration()
@@ -325,6 +339,13 @@ class OflCoordinator(DataUpdateCoordinator[GardenData]):
                 elif ep.get("type") == "dimmer" and light is None:
                     light = LightCalibration(mid, ep.get("index", 0), by_module.get(mid, {}), ep.get("value"))
         return moisture, light
+
+    async def async_take_photo(self, plant_id: str) -> None:
+        """Fetch a fresh picture. The camera itself keeps none (docs/23 §23.1)."""
+        async with self.client.batch():
+            jpeg = await self.client.get_snapshot()
+        self.photos[plant_id] = Photo(jpeg, datetime.now(UTC))
+        self.async_update_listeners()
 
     async def async_set_light_pwm(self, plant_id: str, pwm: float) -> None:
         """Raw PWM, bypassing the lux curve — for measuring calibration points."""

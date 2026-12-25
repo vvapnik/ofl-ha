@@ -21,6 +21,7 @@ from homeassistant.config_entries import SOURCE_USER, SOURCE_ZEROCONF, ConfigEnt
 from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
@@ -37,6 +38,8 @@ class FakeFirmware:
     dimmer: int = 25
     moisture: int = 8981
     tank: bool = False  # serve a System tank module with a raw level sensor + Settings
+    camera: bool = False  # the device is also the Plant's camera (docs/23)
+    snapshots: int = 0
     level_raw: int = 7486
     level_settings: dict = field(default_factory=lambda: {"level_empty_raw": 9000, "level_full_raw": 6000})
     requests: list[tuple[str, str, str | None]] = field(default_factory=list)  # method, path, Authorization
@@ -168,6 +171,16 @@ class FakeFirmware:
             return ok({"capability": cap, "value": value})
 
         app.router.add_put(f"/garden/plants/{PLANT}/actuators/{{cap}}", put_actuator)
+        if self.camera:
+            get("/camera", lambda _r: ok({"status": "ok", "plant_id": PLANT, "width": 1600, "height": 1200}))
+
+            def snapshot(_r: web.Request) -> web.Response:
+                self.snapshots += 1
+                if self.snapshots == 3:
+                    return web.json_response({"error": "camera_unavailable"}, status=503)
+                return web.Response(body=b"\xff\xd8 %d \xff\xd9" % self.snapshots, content_type="image/jpeg")
+
+            get("/camera/snapshot", snapshot)
         app.router.add_route("*", "/{tail:.*}", not_found)
         return app
 
@@ -181,6 +194,17 @@ def _free_port() -> int:
 @pytest.fixture
 async def fake_firmware(socket_enabled) -> AsyncIterator[FakeFirmware]:
     device = FakeFirmware(port=_free_port())
+    runner = web.AppRunner(device.app())
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", device.port)
+    await site.start()
+    yield device
+    await runner.cleanup()
+
+
+@pytest.fixture
+async def fake_camera_firmware(socket_enabled) -> AsyncIterator[FakeFirmware]:
+    device = FakeFirmware(port=_free_port(), camera=True)
     runner = web.AppRunner(device.app())
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", device.port)
@@ -339,3 +363,34 @@ async def test_tank_level_calibration(hass: HomeAssistant, fake_tank_firmware: F
 
     await hass.config_entries.async_remove(entry.entry_id)
     await hass.async_block_till_done()
+
+
+async def test_camera_photo(hass: HomeAssistant, fake_camera_firmware: FakeFirmware) -> None:
+    entry = await _add_via_zeroconf(hass, fake_camera_firmware)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    reg = er.async_get(hass)
+    image = reg.async_get_entity_id("image", DOMAIN, f"{GARDEN_ID}_{PLANT}_image_photo")
+    button = reg.async_get_entity_id("button", DOMAIN, f"{GARDEN_ID}_{PLANT}_button_take_photo")
+    assert image and button
+
+    first = hass.states.get(image).state
+    assert first not in ("unknown", "unavailable")
+    assert await hass.data["image"].get_entity(image).async_image() == b"\xff\xd8 1 \xff\xd9"
+
+    # Polling takes no pictures; the button does.
+    await entry.runtime_data.async_refresh()
+    assert fake_camera_firmware.snapshots == 1
+    await hass.services.async_call("button", "press", {"entity_id": button}, blocking=True)
+    assert hass.states.get(image).state != first
+    assert await hass.data["image"].get_entity(image).async_image() == b"\xff\xd8 2 \xff\xd9"
+
+    # A failed picture is reported and keeps the previous one.
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call("button", "press", {"entity_id": button}, blocking=True)
+    assert await hass.data["image"].get_entity(image).async_image() == b"\xff\xd8 2 \xff\xd9"
+
+
+async def test_no_camera_no_photo_entities(hass: HomeAssistant, fake_firmware: FakeFirmware) -> None:
+    await _add_via_zeroconf(hass, fake_firmware)
+    ids = [e.unique_id for e in er.async_get(hass).entities.values()]
+    assert not [i for i in ids if i.endswith(("_image_photo", "_take_photo"))]

@@ -48,7 +48,7 @@
           "icon": "🎛",
           "title": "Entities",
           "description": "entity.py + sensor, switch, number, button, time, binary_sensor",
-          "details": "Sources: `custom_components/ofl/entity.py`, `sensor.py`, `binary_sensor.py`, `switch.py`, `number.py`, `button.py`, `time.py`\n\n- Devices: the Garden (with System's shared modules) and one device per Plant, linked to the Garden.\n- Vitals → sensors; binary Actuators → switches; other Actuators → numbers in physical units; Grow Profile `*_enabled` flags and vacation mode → switches; quiet hours → two time entities; `status` → problem binary sensors.\n- **Water now** button: opens the valve and closes it from HA (the Actuators API has no duration).\n- Entities come and go with hardware (`track_entities`). Unique IDs `{garden_id}_{scope}_{kind}_{key}` are used by the card: don't change them casually."
+          "details": "Sources: `custom_components/ofl/entity.py`, `sensor.py`, `binary_sensor.py`, `switch.py`, `number.py`, `button.py`, `time.py`, `image.py`\n\n- Devices: the Garden (with System's shared modules) and one device per Plant, linked to the Garden.\n- Vitals → sensors; binary Actuators → switches; other Actuators → numbers in physical units; Grow Profile `*_enabled` flags and vacation mode → switches; quiet hours → two time entities; `status` → problem binary sensors.\n- **Water now** button: opens the valve and closes it from HA (the Actuators API has no duration).\n- Entities come and go with hardware (`track_entities`). Unique IDs `{garden_id}_{scope}_{kind}_{key}` are used by the card: don't change them casually."
         },
         {
           "id": "int-card-backend",

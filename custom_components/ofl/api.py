@@ -40,6 +40,8 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 _LOGGER = logging.getLogger(__name__)
 
 REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=15, sock_connect=5)
+# A camera wakes its sensor, lets the exposure settle, then sends a few 100 KB.
+SNAPSHOT_TIMEOUT = aiohttp.ClientTimeout(total=45, sock_connect=5)
 KEEPALIVE_SECONDS = 3  # < device idle timeout of 5 s, §22.7
 # Spans > the device idle timeout (5 s, §22.7): even a silent connection
 # hogging the slot is closed by the device before the last retry.
@@ -217,7 +219,15 @@ class OflClient:
         self._auth_header = f"Bearer {token}"
 
     async def request(
-        self, method: str, path: str, *, json: Any = None, params: dict[str, str] | None = None, auth: bool = True
+        self,
+        method: str,
+        path: str,
+        *,
+        json: Any = None,
+        params: dict[str, str] | None = None,
+        auth: bool = True,
+        raw: bool = False,
+        timeout: aiohttp.ClientTimeout = REQUEST_TIMEOUT,
     ) -> Any:
         headers = {}
         if auth and self._auth_header and not self.insecure:
@@ -233,14 +243,16 @@ class OflClient:
                 await asyncio.sleep(delay)
             try:
                 async with self._get_session().request(
-                    method, self.base_url + path, json=json, params=params, headers=headers
+                    method, self.base_url + path, json=json, params=params, headers=headers, timeout=timeout
                 ) as resp:
+                    if raw and resp.status == 200:
+                        return await resp.read()
                     return await self._handle(resp)
             except aiohttp.ServerFingerprintMismatch as err:
                 raise OflPinMismatch(str(err)) from err
             except aiohttp.ClientConnectorError as err:
                 last: Exception = err
-            except (aiohttp.ClientConnectionError, asyncio.TimeoutError) as err:
+            except (aiohttp.ClientConnectionError, aiohttp.ClientPayloadError, asyncio.TimeoutError) as err:
                 if not idempotent:
                     raise OflConnectionError(f"{method} {path}: {err!r}") from err
                 last = err
@@ -317,6 +329,15 @@ class OflClient:
 
     async def get_modules(self, scope: str) -> list[dict[str, Any]]:
         return (await self.request("GET", f"/garden/{scope}/modules"))["modules"]
+
+    # ---- Camera (docs/23-camera.md) -----------------------------------------
+
+    async def get_camera(self) -> dict[str, Any]:
+        return await self.request("GET", "/camera")
+
+    async def get_snapshot(self) -> bytes:
+        """A picture exposed after this request, as JPEG."""
+        return await self.request("GET", "/camera/snapshot", raw=True, timeout=SNAPSHOT_TIMEOUT)
 
     # ---- Plant / System sub-resources ---------------------------------------
     # ``scope`` is "plants/<id>" or "system" — same sub-resource shape (§16.5).

@@ -47,6 +47,8 @@ async def async_setup_entry(
             if plant.light_cal is not None:
                 factories[f"{pid}/light_cal_add"] = lambda p=pid: AddLightPointButton(c, p)
                 factories[f"{pid}/light_cal_reset"] = lambda p=pid: ResetLightCalibrationButton(c, p)
+            if plant.camera is not None:
+                factories[f"{pid}/take_photo"] = lambda p=pid: TakePhotoButton(c, p)
         if c.data.level_cal is not None:
             for point in ("empty", "full"):
                 factories[f"{SYSTEM}/calibrate_level_{point}"] = lambda k=point: CalibrateLevelButton(c, k)
@@ -111,6 +113,25 @@ class WaterNowButton(OflEntity, ButtonEntity):
             if self._cancel_close:  # retry got scheduled; we're going away
                 self._cancel_close()
                 self._cancel_close = None
+
+
+class TakePhotoButton(OflEntity, ButtonEntity):
+    """Fetch a new picture into the Photo entity (image.py)."""
+
+    _attr_translation_key = "take_photo"
+
+    def __init__(self, coordinator: OflCoordinator, plant_id: str) -> None:
+        super().__init__(coordinator, plant_id, "button", "take_photo")
+
+    @property
+    def available(self) -> bool:
+        return super().available and (self.plant.camera or {}).get("status") == "ok"
+
+    async def async_press(self) -> None:
+        try:
+            await self.coordinator.async_take_photo(self.scope)
+        except OflError as err:
+            raise HomeAssistantError(f"The camera did not deliver a picture: {err}") from err
 
 
 class CalibrateMoistureButton(OflEntity, ButtonEntity):

@@ -113,6 +113,13 @@ units, Grow Profile `*_enabled` flags as config switches, moisture dry/wet
 calibration, **Water now** button (duration in the integration's options; it
 also runs the System pump while the valve is open).
 
+If the device is also the Plant's camera
+([docs/23](../../../specs/open-farm-link/docs/23-camera.md), e.g. the Light
+Module PRO): a **Photo** image entity and a **Take photo** button. HA takes one
+picture at startup and then only when the button is pressed, by hand or from an
+automation; the last picture is kept in memory. A camera with its own address
+next to a Head Device is not discovered yet.
+
 Add the card to a dashboard: **Add card → Open Farm Link garden**, or
 
 ```yaml

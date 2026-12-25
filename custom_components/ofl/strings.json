@@ -105,6 +105,9 @@
       },
       "calibrate_level_full": {
         "name": "Calibrate tank level: full"
+      },
+      "take_photo": {
+        "name": "Take photo"
       }
     },
     "number": {
@@ -226,6 +229,11 @@
       },
       "quiet_hours_to": {
         "name": "Quiet hours end"
+      }
+    },
+    "image": {
+      "photo": {
+        "name": "Photo"
       }
     }
   },

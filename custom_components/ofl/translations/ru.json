@@ -105,6 +105,9 @@
       },
       "calibrate_level_full": {
         "name": "Калибровка уровня бака: полно"
+      },
+      "take_photo": {
+        "name": "Сделать снимок"
       }
     },
     "number": {
@@ -226,6 +229,11 @@
       },
       "quiet_hours_to": {
         "name": "Конец тихих часов"
+      }
+    },
+    "image": {
+      "photo": {
+        "name": "Фото"
       }
     }
   },

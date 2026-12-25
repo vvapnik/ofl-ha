@@ -207,6 +207,12 @@ Design decisions worth keeping:
 - Actuator PUT answers are **merged** into the stored entry: the firmware
   answers `{capability, value}` without `unit`, and replacing the entry
   made the next `track_entities` pass create a *number* for the valve.
+- **Camera (docs/23) = an image entity plus a button, not a camera entity**: a
+  dashboard re-fetches a camera every few seconds, and every picture wakes and
+  warms the sensor and holds the device's only connection. Pictures live in
+  `coordinator.photos` (memory only), outside `GardenData`, which every poll
+  rebuilds. Only a camera on the Garden's own address is supported (`GET
+  /camera`, matched by `plant_id`); `_ofl-camera._tcp` discovery is not.
 - Time: if the device reports `source: "none"`, the coordinator PUTs HA's
   clock (§16.6 MAY; option `sync_time`, default on).
 - Entities are added dynamically (`entity.track_entities`) since Plants and
