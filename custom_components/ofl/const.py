@@ -30,6 +30,7 @@ DEFAULT_SYNC_TIME: Final = True
 CLIENT_NAME: Final = "Home Assistant"
 
 ZEROCONF_TYPE: Final = "_ofl._tcp.local."
+CAMERA_ZEROCONF_TYPE: Final = "_ofl-camera._tcp.local."  # docs/23-camera.md §23.2
 
 # What a Plant must have for an automation to work: all of these Capability
 # Catalog keys, as the generic Scenarios require them (docs/11 §11.2). The Grow Profile always carries every `*_enabled`

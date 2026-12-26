@@ -25,7 +25,9 @@ from .api import (
     fingerprint_to_bytes,
     garden_id_from_spki,
 )
+from .cameras import note as note_camera
 from .const import (
+    CAMERA_ZEROCONF_TYPE,
     CLIENT_NAME,
     CONF_AUTH_METHOD,
     CONF_CLIENT_ID,
@@ -85,6 +87,10 @@ class OflConfigFlow(ConfigFlow, domain=DOMAIN):
     # ---- Discovery ----------------------------------------------------------
 
     async def async_step_zeroconf(self, discovery_info: ZeroconfServiceInfo) -> ConfigFlowResult:
+        if discovery_info.type == CAMERA_ZEROCONF_TYPE:
+            # Not a Garden to add: it belongs to a Plant of one (cameras.py).
+            note_camera(self.hass, discovery_info)
+            return self.async_abort(reason="camera_noted")
         garden_id = discovery_info.properties.get("garden_id")
         if not garden_id:
             return self.async_abort(reason="not_ofl_device")

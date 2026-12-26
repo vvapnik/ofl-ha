@@ -17,8 +17,9 @@
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/vvapnik/open-farm-link-panel/issues",
   "requirements": [],
-  "version": "0.6.0",
+  "version": "0.7.0",
   "zeroconf": [
-    "_ofl._tcp.local."
+    "_ofl._tcp.local.",
+    "_ofl-camera._tcp.local."
   ]
 }

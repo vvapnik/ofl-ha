@@ -29,7 +29,7 @@ async def async_setup_entry(
 ) -> None:
     def build(c: OflCoordinator):
         return {
-            pid: (lambda p=pid: PhotoImage(hass, c, p)) for pid, plant in c.data.plants.items() if plant.camera is not None
+            pid: (lambda p=pid: PhotoImage(hass, c, p)) for pid in c.data.plants if c.has_camera(pid)
         }
 
     track_entities(entry, async_add_entities, build)

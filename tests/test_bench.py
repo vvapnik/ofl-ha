@@ -48,6 +48,7 @@ class FakeFirmware:
     tank: bool = False  # serve a System tank module with a raw level sensor + Settings
     light_only: bool = False  # Light Module PRO: a dimmer and a Grow Profile, no pot
     camera: bool = False  # the device is also the Plant's camera (docs/23)
+    camera_module: int | None = None  # the light on the bus has a camera of its own; 1: reachable
     snapshots: int = 0
     level_raw: int = 7486
     level_settings: dict = field(default_factory=lambda: {"level_empty_raw": 9000, "level_full_raw": 6000})
@@ -166,7 +167,12 @@ class FakeFirmware:
                             "blueprint_id": "0x00000000",
                             "endpoints": [
                                 {"index": 0, "type": "dimmer", "mode": "rw", "format": "percent", "value": self.dimmer}
-                            ],
+                            ]
+                            + (
+                                []
+                                if self.camera_module is None
+                                else [{"index": 1, "type": "camera", "mode": "read", "format": "binary", "value": self.camera_module}]
+                            ),
                         },
                     ]
                 }

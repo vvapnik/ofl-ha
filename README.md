@@ -120,8 +120,14 @@ picture at startup and then only when the button is pressed, by hand or from an
 automation; the last picture is kept in memory. **Camera framing** crops what is
 shown to the pot in view: *PRO pot* (default; whole frame until its bounds are
 measured) or *Standard pot*. It works on the last photo too, the original stays
-uncropped. A camera with its own address
-next to a Head Device is not discovered yet.
+uncropped.
+
+A camera on a rack (the Light Module PRO behind a Head Device) has an address
+of its own; HA discovers it and takes the pictures from there, nothing has to
+be added. It belongs to the Plant whose id it advertises. If it doesn't know its
+Plant yet, a single camera goes to the single Plant with a camera module; with
+several, choose one under **Camera** on the Plant's device. Cameras that require
+pairing are not supported yet.
 
 Entities exist only for what the hardware can do: a Plant without a valve gets
 no automatic watering and no moisture targets, even though its Grow Profile

@@ -61,6 +61,7 @@
       "unknown": "Unexpected error, see the log."
     },
     "abort": {
+      "camera_noted": "A camera of a Plant, not a Garden of its own.",
       "already_configured": "This Garden is already set up.",
       "not_ofl_device": "Not an Open Farm Link Head Device.",
       "device_reset": "This Head Device has a new identity — it was factory reset, which makes it a new Garden. Remove this entry and add the device again.",
@@ -237,6 +238,9 @@
       }
     },
     "select": {
+      "camera": {
+        "name": "Camera"
+      },
       "camera_framing": {
         "name": "Camera framing",
         "state": {

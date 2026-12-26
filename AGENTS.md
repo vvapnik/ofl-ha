@@ -211,8 +211,13 @@ Design decisions worth keeping:
   dashboard re-fetches a camera every few seconds, and every picture wakes and
   warms the sensor and holds the device's only connection. Pictures live in
   `coordinator.photos` (memory only), outside `GardenData`, which every poll
-  rebuilds. Only a camera on the Garden's own address is supported (`GET
-  /camera`, matched by `plant_id`); `_ofl-camera._tcp` discovery is not.
+  rebuilds. A camera on the Garden's own address is found by `GET /camera`; one
+  with an address of its own by `_ofl-camera._tcp`: the config flow only notes it
+  in `cameras.py` and aborts, so no entry is created. The link to a Plant is
+  computed on demand (advertised `plant_id` → the user's choice → the only
+  camera for the only waiting Plant), never stored, so better information
+  always undoes a guess. A separate camera isn't polled: the `camera` endpoint
+  on the bus says whether it is reachable. No cameras that need pairing.
 - **No capability, no entity** (user decision 2026-12-25). A Grow Profile always
   carries every `*_enabled` flag (docs/08 §8.3), so `PlantData.automations` and
   `number._targets` filter them by the Plant's Actuators and Vitals

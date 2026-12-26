@@ -24,7 +24,7 @@
           "icon": "🔑",
           "title": "Config flow",
           "description": "Discover and pair",
-          "details": "Source: `custom_components/ofl/config_flow.py`\n\n- Zeroconf discovery; `unique_id` = `garden_id`; rediscovery updates host/port of the existing entry.\n- Pairing: button window, setup code (always runs the challenge first, so a wrong code is never sent), or an existing login.\n- Creates a token named \"Home Assistant\", then lists all credentials on the device.\n- Factory reset → pin mismatch → re-auth aborts with `device_reset`.\n- **Bench mode** (`insecure: true`): for `open-farm-link-esp32` firmware without docs/22 support; behind an explicit confirm step."
+          "details": "Source: `custom_components/ofl/config_flow.py`\n\n- Zeroconf discovery; `unique_id` = `garden_id`; rediscovery updates host/port of the existing entry.\n- Pairing: button window, setup code (always runs the challenge first, so a wrong code is never sent), or an existing login.\n- Creates a token named \"Home Assistant\", then lists all credentials on the device.\n- Factory reset → pin mismatch → re-auth aborts with `device_reset`.\n- **Bench mode** (`insecure: true`): for `open-farm-link-esp32` firmware without docs/22 support; behind an explicit confirm step.\n- **Separate cameras** (`_ofl-camera._tcp`): only noted in `cameras.py`, never added as an entry. `cameras.py` links each one to a Plant on demand; pictures come straight from the camera's own address."
         },
         {
           "id": "int-client",
@@ -107,7 +107,7 @@
       "icon": "🧪",
       "title": "E2E tests",
       "description": "HA harness",
-      "details": "Sources: `tests/test_e2e.py`, `tests/test_bench.py`, `tests/conftest.py`, `pytest.ini`\n\n- Home Assistant's own test harness (`pytest-homeassistant-custom-component`, pins HA 2025.4.4) drives the integration.\n- `test_e2e.py` runs against real mock-server processes in strict mode: pairing, entities, writes, websocket, factory reset, retries, zeroconf.\n- `test_bench.py` runs against an in-process fake that answers like the ESP32 firmware (bench mode).\n- Run: `npm run test:ha` (needs `.venv` and Node 20 via nvm)."
+      "details": "Sources: `tests/test_e2e.py`, `tests/test_bench.py`, `tests/test_cameras.py`, `tests/conftest.py`, `pytest.ini`\n\n- Home Assistant's own test harness (`pytest-homeassistant-custom-component`, pins HA 2025.4.4) drives the integration.\n- `test_e2e.py` runs against real mock-server processes in strict mode: pairing, entities, writes, websocket, factory reset, retries, zeroconf.\n- `test_bench.py` runs against an in-process fake that answers like the ESP32 firmware (bench mode).\n- `test_cameras.py` adds cameras with an address of their own next to that fake.\n- Run: `npm run test:ha` (needs `.venv` and Node 20 via nvm)."
     },
     {
       "id": "shared",

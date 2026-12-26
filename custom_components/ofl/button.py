@@ -47,7 +47,7 @@ async def async_setup_entry(
             if plant.light_cal is not None:
                 factories[f"{pid}/light_cal_add"] = lambda p=pid: AddLightPointButton(c, p)
                 factories[f"{pid}/light_cal_reset"] = lambda p=pid: ResetLightCalibrationButton(c, p)
-            if plant.camera is not None:
+            if c.has_camera(pid):
                 factories[f"{pid}/take_photo"] = lambda p=pid: TakePhotoButton(c, p)
         if c.data.level_cal is not None:
             for point in ("empty", "full"):
@@ -125,7 +125,7 @@ class TakePhotoButton(OflEntity, ButtonEntity):
 
     @property
     def available(self) -> bool:
-        return super().available and (self.plant.camera or {}).get("status") == "ok"
+        return super().available and self.coordinator.camera_ready(self.scope)
 
     async def async_press(self) -> None:
         try:

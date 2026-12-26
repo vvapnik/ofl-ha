@@ -33,6 +33,7 @@ from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import OflApiError, OflAuthError, OflClient, OflError, OflPinMismatch
+from .cameras import camera_of
 from .const import AUTOMATION_NEEDS, CONF_SYNC_TIME, DEFAULT_SCAN_INTERVAL, DEFAULT_SYNC_TIME, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
@@ -49,6 +50,7 @@ class ScopeData:
     # Only when the device has no Hardware Calibration: endpoint type → the
     # module endpoint's raw ``format`` ("percent", "binary", "raw16", ...).
     raw_formats: dict[str, str] = field(default_factory=dict)
+    modules: list[dict[str, Any]] = field(default_factory=list)  # GET .../modules, as reported
 
 
 # Settings fields holding a pot's moisture dry/wet points (docs/07 §7.3): the
@@ -128,6 +130,11 @@ class PlantData(ScopeData):
     moisture_cal: MoistureCalibration | None = None  # None: no raw-moisture module
     light_cal: LightCalibration | None = None  # None: no dimmer module
     camera: dict[str, Any] | None = None  # GET /camera, if this device watches this Plant
+
+    @property
+    def camera_module(self) -> dict[str, Any] | None:
+        """The ``camera`` endpoint of a module on the bus: 1 while the camera is reachable (docs/19)."""
+        return next((ep for m in self.modules for ep in m.get("endpoints", []) if ep.get("type") == "camera"), None)
 
     @property
     def capabilities(self) -> set[str]:
@@ -268,8 +275,8 @@ class OflCoordinator(DataUpdateCoordinator[GardenData]):
         system = ScopeData()
         await self._fill_scope(system, "system")
 
-        # Only a camera that is this very device; one next to a Head Device has
-        # its own address and discovery (docs/23 §23.2), which is not done yet.
+        # Only a camera that is this very device; one with an address of its
+        # own is not polled at all (cameras.py).
         camera = await self._optional("camera", c.get_camera)
 
         plants: dict[str, PlantData] = {}
@@ -283,23 +290,23 @@ class OflCoordinator(DataUpdateCoordinator[GardenData]):
             )
             await self._fill_scope(plant, f"plants/{pid}")
             plant.grow_profile = await self._optional("grow_profile", lambda p=pid: c.get_grow_profile(p)) or {}
-            plant.moisture_cal, plant.light_cal = await self._module_calibrations(f"plants/{pid}")
+            plant.moisture_cal, plant.light_cal = await self._module_calibrations(f"plants/{pid}", plant.modules)
             if camera and camera.get("plant_id") == pid:
                 plant.camera = camera
             plants[pid] = plant
 
-        level_cal = await self._level_calibration()
+        level_cal = await self._level_calibration(system.modules)
         return GardenData(
             garden=garden, preferences=preferences, time=time, system=system, plants=plants, level_cal=level_cal
         )
 
-    async def _level_calibration(self) -> LevelCalibration | None:
+    async def _level_calibration(self, modules: list[dict[str, Any]]) -> LevelCalibration | None:
         """The System tank level sensor's empty/full points and current raw reading."""
         entries = await self._optional("settings", lambda: self.client.get_settings(SYSTEM_SCOPE))
         if entries is None:
             return None
         by_module = {e["module_id"]: dict(e.get("settings") or {}) for e in entries}
-        for module in await self.client.get_modules(SYSTEM_SCOPE):
+        for module in modules:
             mid = module.get("id")
             for ep in module.get("endpoints", []):
                 if ep.get("type") == "water_level" and EMPTY_RAW in by_module.get(mid, {}):
@@ -325,6 +332,8 @@ class OflCoordinator(DataUpdateCoordinator[GardenData]):
     async def _fill_scope(self, data: ScopeData, scope: str) -> None:
         data.vitals = {v["type"]: v for v in await self.client.get_vitals(scope)}
         data.actuators = {a["capability"]: a for a in await self.client.get_actuators(scope)}
+        # Modules come and go with hardware, hence every poll.
+        data.modules = await self.client.get_modules(scope)
         if scope not in self._calibration_max:
             self._calibration_max[scope] = await self._calibration_maxima(scope)
         maxima = self._calibration_max[scope]
@@ -332,16 +341,15 @@ class OflCoordinator(DataUpdateCoordinator[GardenData]):
             data.actuator_max = maxima
             return
         # Uncalibrated: values are raw, so learn each endpoint's raw format.
-        # Modules come and go with hardware, hence every poll.
         data.raw_formats = {
             ep["type"]: ep["format"]
-            for module in await self.client.get_modules(scope)
+            for module in data.modules
             for ep in module.get("endpoints", [])
             if "type" in ep and "format" in ep
         }
 
     async def _module_calibrations(
-        self, scope: str
+        self, scope: str, modules: list[dict[str, Any]]
     ) -> tuple[MoistureCalibration | None, LightCalibration | None]:
         """Pot dry/wet points and light PWM->lux points, with the raw readings they pair with."""
         entries = await self._optional("settings", lambda: self.client.get_settings(scope))
@@ -349,7 +357,7 @@ class OflCoordinator(DataUpdateCoordinator[GardenData]):
             return None, None
         by_module = {e["module_id"]: dict(e.get("settings") or {}) for e in entries}
         moisture = light = None
-        for module in await self.client.get_modules(scope):
+        for module in modules:
             mid = module.get("id")
             for ep in module.get("endpoints", []):
                 if ep.get("type") == "moisture" and DRY_RAW in by_module.get(mid, {}):
@@ -358,10 +366,37 @@ class OflCoordinator(DataUpdateCoordinator[GardenData]):
                     light = LightCalibration(mid, ep.get("index", 0), by_module.get(mid, {}), ep.get("value"))
         return moisture, light
 
+    def has_camera(self, plant_id: str) -> bool:
+        plant = self.data.plants.get(plant_id)
+        return plant is not None and (plant.camera is not None or camera_of(self, plant_id) is not None)
+
+    def camera_ready(self, plant_id: str) -> bool:
+        plant = self.data.plants.get(plant_id)
+        if plant is None:
+            return False
+        if plant.camera is not None:
+            return plant.camera.get("status") == "ok"
+        if camera_of(self, plant_id) is None:
+            return False
+        # The Head Device already knows whether the camera is reachable; asking
+        # the camera on every poll would only occupy its one connection.
+        return plant.camera_module is None or bool(plant.camera_module.get("value"))
+
     async def async_take_photo(self, plant_id: str) -> None:
         """Fetch a fresh picture. The camera itself keeps none (docs/23 §23.1)."""
-        async with self.client.batch():
-            jpeg = await self.client.get_snapshot()
+        plant = self.data.plants.get(plant_id)
+        if plant is not None and plant.camera is not None:
+            async with self.client.batch():
+                jpeg = await self.client.get_snapshot()
+        elif (camera := camera_of(self, plant_id)) is not None:
+            async with camera.client.batch():
+                # mDNS may lag behind; never show another Plant's picture.
+                watches = (await camera.client.get_camera()).get("plant_id")
+                if watches and watches != plant_id:
+                    raise OflError(f"camera {camera.camera_id} watches {watches}")
+                jpeg = await camera.client.get_snapshot()
+        else:
+            raise OflError(f"plant {plant_id} has no known camera")
         self.photos[plant_id] = Photo(jpeg, datetime.now(UTC))
         self.async_update_listeners()
 
