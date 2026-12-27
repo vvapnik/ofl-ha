@@ -368,6 +368,9 @@ class OflClient:
     async def get_grow_profile(self, plant_id: str) -> dict[str, Any]:
         return await self.request("GET", f"/garden/plants/{plant_id}/grow-profile")
 
+    async def get_watering(self, plant_id: str) -> dict[str, Any]:
+        return await self.request("GET", f"/garden/plants/{plant_id}/watering")
+
     async def put_grow_profile(self, plant_id: str, profile: dict[str, Any]) -> dict[str, Any]:
         return await self.request("PUT", f"/garden/plants/{plant_id}/grow-profile", json=profile)
 

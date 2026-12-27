@@ -146,6 +146,7 @@ async def _async_reload_on_options(hass: HomeAssistant, entry: OflConfigEntry) -
 async def async_unload_entry(hass: HomeAssistant, entry: OflConfigEntry) -> bool:
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
+        entry.runtime_data.async_cancel_rule_refresh()
         await entry.runtime_data.client.close()
     return unloaded
 

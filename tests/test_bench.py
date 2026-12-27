@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from datetime import timedelta
 from io import BytesIO
 from ipaddress import ip_address
 import socket
@@ -18,6 +19,7 @@ import socket
 from aiohttp import web
 from PIL import Image
 import pytest
+from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 from homeassistant.config_entries import SOURCE_USER, SOURCE_ZEROCONF, ConfigEntryState
 from homeassistant.const import CONF_HOST, CONF_PORT
@@ -26,8 +28,9 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
+from homeassistant.util import dt as dt_util
 
-from custom_components.ofl.const import CONF_GARDEN_ID, CONF_INSECURE, DOMAIN
+from custom_components.ofl.const import CONF_GARDEN_ID, CONF_INSECURE, CONF_PHOTO_MINUTES, DOMAIN
 
 GARDEN_ID = "garden-f07bb0f7a608"
 PLANT = "plant-9dd48a0f"
@@ -46,10 +49,12 @@ class FakeFirmware:
     dimmer: int = 25
     moisture: int = 8981
     tank: bool = False  # serve a System tank module with a raw level sensor + Settings
+    lighting: bool = True  # lighting_enabled; the rule here is "always dark"
     light_only: bool = False  # Light Module PRO: a dimmer and a Grow Profile, no pot
     camera: bool = False  # the device is also the Plant's camera (docs/23)
     camera_module: int | None = None  # the light on the bus has a camera of its own; 1: reachable
     snapshots: int = 0
+    watering: dict | None = None  # GET .../watering; None: firmware without it
     level_raw: int = 7486
     level_settings: dict = field(default_factory=lambda: {"level_empty_raw": 9000, "level_full_raw": 6000})
     requests: list[tuple[str, str, str | None]] = field(default_factory=list)  # method, path, Authorization
@@ -179,6 +184,11 @@ class FakeFirmware:
             ),
         )
 
+        get(
+            f"/garden/plants/{PLANT}/watering",
+            lambda _r: ok(self.watering) if self.watering else web.json_response({"error": "not_found"}, status=404),
+        )
+
         async def put_actuator(request: web.Request) -> web.Response:
             cap = request.match_info["cap"]
             value = int((await request.json())["value"])
@@ -189,11 +199,19 @@ class FakeFirmware:
 
         app.router.add_put(f"/garden/plants/{PLANT}/actuators/{{cap}}", put_actuator)
         if self.light_only:
-            flags = {"watering_enabled": True, "lighting_enabled": True, "climate_enabled": True}
-            get(
-                f"/garden/plants/{PLANT}/grow-profile",
-                lambda _r: ok({"species": "", **flags, "targets": {}, "required_capabilities": []}),
-            )
+
+            def profile() -> dict:
+                flags = {"watering_enabled": True, "lighting_enabled": self.lighting, "climate_enabled": True}
+                return {"species": "", **flags, "targets": {}, "required_capabilities": []}
+
+            async def put_profile(request: web.Request) -> web.Response:
+                self.lighting = (await request.json())["lighting_enabled"]
+                if self.lighting:
+                    self.dimmer = 0  # the device checks a changed rule at once
+                return ok(profile())
+
+            get(f"/garden/plants/{PLANT}/grow-profile", lambda _r: ok(profile()))
+            app.router.add_put(f"/garden/plants/{PLANT}/grow-profile", put_profile)
         if self.camera:
             get("/camera", lambda _r: ok({"status": "ok", "plant_id": PLANT, "width": 1600, "height": 1200}))
 
@@ -466,3 +484,111 @@ async def test_only_what_the_hardware_can_do(hass: HomeAssistant, fake_camera_fi
     await hass.async_block_till_done(wait_background_tasks=True)
     assert keys("grow_flag") == {"lighting_enabled"}
     assert {k for k in keys("number") if k.startswith("target_")} == {"target_light_lux", "target_light_hours_per_day"}
+
+
+async def _pass(hass: HomeAssistant, **delta: float) -> None:
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(**delta))
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def test_photo_every_five_minutes_while_the_light_is_on(
+    hass: HomeAssistant, fake_camera_firmware: FakeFirmware
+) -> None:
+    device = fake_camera_firmware
+    entry = await _add_via_zeroconf(hass, device)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert device.snapshots == 1
+
+    await _pass(hass, minutes=4)
+    assert device.snapshots == 1
+    await _pass(hass, minutes=5, seconds=1)
+    assert device.snapshots == 2
+    photo = entry.runtime_data.photos[PLANT]
+
+    # In the dark the last good picture stays.
+    device.dimmer = 0
+    await entry.runtime_data.async_refresh()
+    await _pass(hass, minutes=11)
+    assert device.snapshots == 2 and entry.runtime_data.photos[PLANT] is photo
+
+    # A failed one (the fake's third) is not the end of it.
+    device.dimmer = 25
+    await entry.runtime_data.async_refresh()
+    await _pass(hass, minutes=17)
+    assert device.snapshots == 3 and entry.runtime_data.photos[PLANT] is photo
+    await _pass(hass, minutes=23)
+    assert device.snapshots == 4 and entry.runtime_data.photos[PLANT] is not photo
+
+
+async def test_scheduled_photos_can_be_switched_off(hass: HomeAssistant, fake_camera_firmware: FakeFirmware) -> None:
+    entry = await _add_via_zeroconf(hass, fake_camera_firmware)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    flow = await hass.config_entries.options.async_init(entry.entry_id)
+    assert flow["data_schema"]({})[CONF_PHOTO_MINUTES] == 5
+    await hass.config_entries.options.async_configure(flow["flow_id"], {CONF_PHOTO_MINUTES: 0})
+    await hass.async_block_till_done(wait_background_tasks=True)
+    before = fake_camera_firmware.snapshots  # a reload takes its first picture again
+    await _pass(hass, minutes=30)
+    assert fake_camera_firmware.snapshots == before
+
+
+async def test_effect_of_a_changed_rule_shows_soon(hass: HomeAssistant, fake_camera_firmware: FakeFirmware) -> None:
+    device = fake_camera_firmware
+    await _add_via_zeroconf(hass, device)
+    reg = er.async_get(hass)
+    flag = reg.async_get_entity_id("switch", DOMAIN, f"{GARDEN_ID}_{PLANT}_grow_flag_lighting_enabled")
+    dimmer = reg.async_get_entity_id("number", DOMAIN, f"{GARDEN_ID}_{PLANT}_actuator_dimmer")
+    await hass.services.async_call("switch", "turn_off", {"entity_id": flag}, blocking=True)
+    await hass.services.async_call("switch", "turn_on", {"entity_id": flag}, blocking=True)
+    assert device.dimmer == 0 and hass.states.get(dimmer).state == "25.0"
+    await _pass(hass, seconds=4)  # long before the regular poll
+    assert hass.states.get(dimmer).state == "0.0"
+
+
+async def test_refresh_when_someone_looks(hass: HomeAssistant, fake_firmware: FakeFirmware, hass_ws_client) -> None:
+    await _add_via_zeroconf(hass, fake_firmware)
+    ws = await hass_ws_client(hass)
+    before = fake_firmware.count("/garden")
+    fake_firmware.moisture = 7000
+    for _ in range(5):  # several browsers at once
+        await ws.send_json_auto_id({"type": "ofl/refresh"})
+        assert (await ws.receive_json())["success"]
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert fake_firmware.count("/garden") == before + 1
+    moisture = er.async_get(hass).async_get_entity_id("sensor", DOMAIN, f"{GARDEN_ID}_{PLANT}_vital_moisture")
+    assert hass.states.get(moisture).state == "7000"
+
+
+async def test_quiet_when_nobody_looks(hass: HomeAssistant, fake_firmware: FakeFirmware) -> None:
+    await _add_via_zeroconf(hass, fake_firmware)
+    before = fake_firmware.count("/garden")
+    await _pass(hass, seconds=110)
+    assert fake_firmware.count("/garden") == before
+    await _pass(hass, seconds=125)
+    assert fake_firmware.count("/garden") == before + 1
+
+
+async def test_watering_times(hass: HomeAssistant, fake_firmware: FakeFirmware) -> None:
+    fake_firmware.watering = {"last_watered_at": None, "next_check_at": "2026-12-27T12:05:00Z"}
+    entry = await _add_via_zeroconf(hass, fake_firmware)
+    reg = er.async_get(hass)
+
+    def state(key: str) -> str:
+        return hass.states.get(reg.async_get_entity_id("sensor", DOMAIN, f"{GARDEN_ID}_{PLANT}_watering_{key}")).state
+
+    assert state("last_watered_at") == "unknown"
+    assert state("next_check_at") == "2026-12-27T12:05:00+00:00"
+
+    # A second of jitter is the same moment, a new check is not.
+    fake_firmware.watering = {"last_watered_at": "2026-12-27T12:00:02Z", "next_check_at": "2026-12-27T12:05:01Z"}
+    await entry.runtime_data.async_refresh()
+    assert state("last_watered_at") == "2026-12-27T12:00:02+00:00"
+    assert state("next_check_at") == "2026-12-27T12:05:00+00:00"
+    fake_firmware.watering = {"last_watered_at": "2026-12-27T12:00:02Z", "next_check_at": None}
+    await entry.runtime_data.async_refresh()
+    assert state("next_check_at") == "unknown"
+
+
+async def test_no_watering_times_from_older_firmware(hass: HomeAssistant, fake_firmware: FakeFirmware) -> None:
+    await _add_via_zeroconf(hass, fake_firmware)
+    assert not [e for e in er.async_get(hass).entities.values() if "_watering_" in e.unique_id]

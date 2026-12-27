@@ -1,8 +1,9 @@
 """Polling coordinator — one per Head Device / Garden.
 
 OFL has no push channel (open-farm-link/docs/01-philosophy.md §1.2), so this
-polls. All requests of one refresh run sequentially over the client's single
-kept-alive connection (§16.3) — no gather(), which would only queue on the
+polls: every DEFAULT_SCAN_INTERVAL, and more often while someone looks at the
+Garden (``ofl/refresh`` in websocket.py) or has just changed a rule. All requests of one refresh
+run sequentially over the client's single kept-alive connection (§16.3) — no gather(), which would only queue on the
 one-slot connector anyway.
 
 Optional parts of the API (Preferences, Grow Profile, Hardware Calibration, Camera)
@@ -28,13 +29,21 @@ import time
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import OflApiError, OflAuthError, OflClient, OflError, OflPinMismatch
 from .cameras import camera_of
-from .const import AUTOMATION_NEEDS, CONF_SYNC_TIME, DEFAULT_SCAN_INTERVAL, DEFAULT_SYNC_TIME, DOMAIN
+from .const import (
+    AUTOMATION_NEEDS,
+    CONF_SYNC_TIME,
+    DEFAULT_SCAN_INTERVAL,
+    DEFAULT_SYNC_TIME,
+    DOMAIN,
+    RULE_EFFECT_DELAY,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -127,6 +136,7 @@ class PlantData(ScopeData):
     description: str = ""
     status: str = "ok"
     grow_profile: dict[str, Any] = field(default_factory=dict)
+    watering: dict[str, Any] | None = None  # last_watered_at / next_check_at; None: the device doesn't tell
     moisture_cal: MoistureCalibration | None = None  # None: no raw-moisture module
     light_cal: LightCalibration | None = None  # None: no dimmer module
     camera: dict[str, Any] | None = None  # GET /camera, if this device watches this Plant
@@ -233,6 +243,24 @@ class OflCoordinator(DataUpdateCoordinator[GardenData]):
         # (module re-enumeration, reboot), and that must not hide Settings —
         # i.e. both calibrations — until HA restarts.
         self._unsupported: dict[str, float] = {}
+        self._cancel_rule_refresh: CALLBACK_TYPE | None = None
+
+    @callback
+    def async_rules_changed(self) -> None:
+        """The Head Device checks its rules at once; read what it did a moment later."""
+        self.async_cancel_rule_refresh()
+
+        async def refresh(_now: datetime) -> None:
+            self._cancel_rule_refresh = None
+            await self.async_refresh()
+
+        self._cancel_rule_refresh = async_call_later(self.hass, RULE_EFFECT_DELAY, refresh)
+
+    @callback
+    def async_cancel_rule_refresh(self) -> None:
+        if self._cancel_rule_refresh:
+            self._cancel_rule_refresh()
+            self._cancel_rule_refresh = None
 
     async def _optional[T](self, feature: str, call: Callable[[], Awaitable[T]]) -> T | None:
         """Call an optional endpoint; ``None`` if the device doesn't have it (404)."""
@@ -290,6 +318,8 @@ class OflCoordinator(DataUpdateCoordinator[GardenData]):
             )
             await self._fill_scope(plant, f"plants/{pid}")
             plant.grow_profile = await self._optional("grow_profile", lambda p=pid: c.get_grow_profile(p)) or {}
+            if "valve" in plant.actuators:
+                plant.watering = await self._optional("watering", lambda p=pid: c.get_watering(p))
             plant.moisture_cal, plant.light_cal = await self._module_calibrations(f"plants/{pid}", plant.modules)
             if camera and camera.get("plant_id") == pid:
                 plant.camera = camera
@@ -381,6 +411,12 @@ class OflCoordinator(DataUpdateCoordinator[GardenData]):
         # The Head Device already knows whether the camera is reachable; asking
         # the camera on every poll would only occupy its one connection.
         return plant.camera_module is None or bool(plant.camera_module.get("value"))
+
+    def light_is_off(self, plant_id: str) -> bool:
+        """The Plant has a light and it is off: a picture would only be dark."""
+        plant = self.data.plants.get(plant_id)
+        dimmer = plant.actuators.get("dimmer") if plant else None
+        return dimmer is not None and not dimmer.get("value")
 
     async def async_take_photo(self, plant_id: str) -> None:
         """Fetch a fresh picture. The camera itself keeps none (docs/23 §23.1)."""

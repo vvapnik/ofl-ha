@@ -4,6 +4,11 @@
 and which HA entity backs each value. Live values the card reads from
 ``hass.states`` like any card does, and writes go through ordinary entity
 services, so the card never talks OFL itself and never holds a credential.
+
+``ofl/refresh`` tells that someone is looking. Home Assistant itself never
+tells an integration that a dashboard or an entity's dialog was opened: the
+frontend subscribes to the state machine, not to integrations. So the script
+this integration loads on every page says it (packages/ha-card, live-view.ts).
 """
 
 from __future__ import annotations
@@ -23,6 +28,7 @@ from .entity import GARDEN, SYSTEM, unique_id_for
 @callback
 def async_register(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_gardens)
+    websocket_api.async_register_command(hass, ws_refresh)
 
 
 def _entities(registry: er.EntityRegistry, garden_id: str, scope: str, kinds: dict[str, list[str]]) -> dict[str, str]:
@@ -39,6 +45,16 @@ def _entities(registry: er.EntityRegistry, garden_id: str, scope: str, kinds: di
 
 def _actuator_kinds(actuators: dict[str, dict[str, Any]]) -> dict[str, list[str]]:
     return {"actuator@switch": list(actuators), "actuator@number": list(actuators)}
+
+
+@websocket_api.websocket_command({vol.Required("type"): "ofl/refresh"})
+@callback
+def ws_refresh(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Read the devices now. The coordinator's debouncer caps this at one read
+    per 10 s, however many browsers ask."""
+    for entry in hass.config_entries.async_loaded_entries(DOMAIN):
+        entry.async_create_background_task(hass, entry.runtime_data.async_request_refresh(), "ofl refresh")
+    connection.send_result(msg["id"])
 
 
 @websocket_api.websocket_command({vol.Required("type"): "ofl/gardens"})

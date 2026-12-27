@@ -46,3 +46,4 @@ class QuietHoursTime(OflEntity, TimeEntity):
         resp = await self._write(lambda: self.coordinator.client.put_preferences(new_prefs))
         self.coordinator.data.preferences = resp if isinstance(resp, dict) else new_prefs
         self.coordinator.async_update_listeners()
+        self.coordinator.async_rules_changed()

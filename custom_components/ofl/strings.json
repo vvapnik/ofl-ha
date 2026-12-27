@@ -74,6 +74,7 @@
       "init": {
         "data": {
           "water_seconds": "\"Water now\" duration (seconds)",
+          "photo_minutes": "Take a photo every (minutes, 0 = only on request)",
           "sync_time": "Set the device clock from Home Assistant when it has no time source"
         }
       }
@@ -193,6 +194,12 @@
       },
       "level_raw": {
         "name": "Tank level (raw)"
+      },
+      "last_watered_at": {
+        "name": "Last watering"
+      },
+      "next_check_at": {
+        "name": "Next watering check"
       }
     },
     "switch": {

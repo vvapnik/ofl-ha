@@ -90,6 +90,7 @@ class GrowFlagSwitch(OflEntity, SwitchEntity):
         resp = await self._write(lambda: self.coordinator.client.put_grow_profile(self.scope, profile))
         self.plant.grow_profile = resp if isinstance(resp, dict) and self.key in resp else profile
         self.coordinator.async_update_listeners()
+        self.coordinator.async_rules_changed()
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         await self._set(True)

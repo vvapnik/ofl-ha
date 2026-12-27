@@ -2,21 +2,23 @@
 
 An image entity, not a camera: a dashboard re-fetches a camera every few
 seconds while it is open, and every picture wakes the sensor, warms it and
-occupies the device's only connection. This one changes only when someone
-presses "Take photo", by hand or from an automation, plus once at startup so
-that it isn't empty.
+occupies the device's only connection. This one changes every few minutes
+(option ``photo_minutes``) while the Plant's light is on, when someone presses
+"Take photo", and once at startup so that it isn't empty.
 """
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 import logging
 
 from homeassistant.components.image import ImageEntity
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.event import async_track_time_interval
 
 from .api import OflError
+from .const import CONF_PHOTO_MINUTES, DEFAULT_PHOTO_MINUTES
 from .coordinator import OflConfigEntry, OflCoordinator
 from .entity import OflEntity, track_entities
 from .framing import DEFAULT_FRAMING, FRAMINGS, crop
@@ -42,6 +44,7 @@ class PhotoImage(OflEntity, ImageEntity):
     def __init__(self, hass: HomeAssistant, coordinator: OflCoordinator, plant_id: str) -> None:
         OflEntity.__init__(self, coordinator, plant_id, "image", "photo")
         ImageEntity.__init__(self, hass)
+        self._taking = False
         self._update_timestamp()
 
     @property
@@ -64,13 +67,32 @@ class PhotoImage(OflEntity, ImageEntity):
         await super().async_added_to_hass()
         if self.scope not in self.coordinator.photos:
             # In the background: a picture takes seconds, setup must not wait.
-            self.coordinator.config_entry.async_create_background_task(self.hass, self._first_photo(), "ofl first photo")
+            self.coordinator.config_entry.async_create_background_task(self.hass, self._take(), "ofl first photo")
+        minutes = self.coordinator.config_entry.options.get(CONF_PHOTO_MINUTES, DEFAULT_PHOTO_MINUTES)
+        if minutes:
+            self.async_on_remove(
+                async_track_time_interval(
+                    self.hass, self._scheduled_photo, timedelta(minutes=minutes), cancel_on_shutdown=True
+                )
+            )
 
-    async def _first_photo(self) -> None:
+    async def _scheduled_photo(self, _now: datetime) -> None:
+        # The last picture by light stays until morning instead of a black one.
+        if not self.available or not self.coordinator.camera_ready(self.scope):
+            return
+        if not self.coordinator.light_is_off(self.scope):
+            await self._take()
+
+    async def _take(self) -> None:
+        if self._taking:  # a slow transfer may outlast the interval
+            return
+        self._taking = True
         try:
             await self.coordinator.async_take_photo(self.scope)
         except OflError as err:
-            _LOGGER.warning("No first picture of %s: %s", self.scope, err)
+            _LOGGER.warning("No picture of %s: %s", self.scope, err)
+        finally:
+            self._taking = False
 
     async def async_image(self) -> bytes | None:
         photo = self.coordinator.photos.get(self.scope)

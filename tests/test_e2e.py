@@ -71,6 +71,11 @@ async def test_setup_code_pairing_and_entities(hass: HomeAssistant, mock_device:
     moisture = eid("sensor", f"{gid}_plant-1_vital_moisture")
     assert hass.states.get(moisture).state == "58"
     assert hass.states.get(moisture).attributes["unit_of_measurement"] == "%"
+    # Shown as whole percent, recorded as measured.
+    assert reg.async_get(moisture).options["sensor"]["suggested_display_precision"] == 0
+    entry.runtime_data.data.plants["plant-1"].vitals["moisture"]["value"] = 56.24593
+    entry.runtime_data.async_update_listeners()
+    assert hass.states.get(moisture).state == "56.24593"
     tank = eid("sensor", f"{gid}_system_vital_water_level")
     assert hass.states.get(tank).state == "82"
     assert hass.states.get(eid("binary_sensor", f"{gid}_garden_status_status")).state == "off"

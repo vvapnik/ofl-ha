@@ -283,6 +283,7 @@ class GrowTargetNumber(OflEntity, NumberEntity):
         resp = await self._write(lambda: self.coordinator.client.put_grow_profile(self.scope, profile))
         self.plant.grow_profile = resp if isinstance(resp, dict) and "targets" in resp else profile
         self.coordinator.async_update_listeners()
+        self.coordinator.async_rules_changed()
 
 
 class LevelPointNumber(OflEntity, NumberEntity):

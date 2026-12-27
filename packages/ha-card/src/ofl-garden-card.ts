@@ -12,6 +12,7 @@
 import { LitElement, html, nothing, svg, type PropertyValues, type TemplateResult } from "lit";
 import { strings, type Strings } from "./i18n.js";
 import { cardStyles } from "./styles.js";
+import "./live-view.js";
 import type { CardConfig, EntityMap, Hass, OflGarden, OflPlant } from "./types.js";
 
 const STRUCTURE_REFRESH_MS = 60_000;
@@ -130,12 +131,13 @@ class OflGardenCard extends LitElement {
 
   private _moisture(plant: OflPlant): { value?: number; tone: Tone; label: string } {
     const t = this._t;
-    const value = this._num(plant.entities, "vital/moisture");
+    const measured = this._num(plant.entities, "vital/moisture");
     const range = plant.targets.moisture_percent;
-    if (value === undefined) return { tone: "idle", label: t.no_moisture };
+    if (measured === undefined) return { tone: "idle", label: t.no_moisture };
+    const value = Math.round(measured); // shown; compared below as measured
     if (!range) return { value, tone: "good", label: `${value}% ${t.moisture}` };
-    if (value < range.min) return { value, tone: "warn", label: t.thirsty };
-    if (value > range.max) return { value, tone: "wet", label: t.wet };
+    if (measured < range.min) return { value, tone: "warn", label: t.thirsty };
+    if (measured > range.max) return { value, tone: "wet", label: t.wet };
     return { value, tone: "good", label: t.watered };
   }
 
@@ -193,7 +195,7 @@ class OflGardenCard extends LitElement {
             <span>${garden.type ?? t.head_unit}</span>
             <span class="head-meta">
               ${vacation ? html`<span title=${t.vacation}>🌴</span>` : nothing}
-              ${tank !== undefined ? html`<span>💧 ${tank}%</span>` : nothing}
+              ${tank !== undefined ? html`<span>💧 ${Math.round(tank)}%</span>` : nothing}
             </span>
           </div>
         </button>

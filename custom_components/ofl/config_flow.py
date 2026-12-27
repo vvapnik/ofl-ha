@@ -34,11 +34,13 @@ from .const import (
     CONF_FINGERPRINT,
     CONF_GARDEN_ID,
     CONF_INSECURE,
+    CONF_PHOTO_MINUTES,
     CONF_SYNC_TIME,
     CONF_TOKEN,
     CONF_WATER_SECONDS,
     DEFAULT_INSECURE_PORT,
     DEFAULT_PORT,
+    DEFAULT_PHOTO_MINUTES,
     DEFAULT_SYNC_TIME,
     DEFAULT_WATER_SECONDS,
     DOMAIN,
@@ -386,6 +388,9 @@ class OflOptionsFlow(OptionsFlow):
                     vol.Required(
                         CONF_WATER_SECONDS, default=opts.get(CONF_WATER_SECONDS, DEFAULT_WATER_SECONDS)
                     ): vol.All(int, vol.Range(min=1, max=120)),
+                    vol.Required(
+                        CONF_PHOTO_MINUTES, default=opts.get(CONF_PHOTO_MINUTES, DEFAULT_PHOTO_MINUTES)
+                    ): vol.All(int, vol.Range(min=0, max=1440)),
                     vol.Required(CONF_SYNC_TIME, default=opts.get(CONF_SYNC_TIME, DEFAULT_SYNC_TIME)): bool,
                 }
             ),
